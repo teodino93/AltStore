@@ -17,6 +17,7 @@
 		825E55C6302D5A2700392655 /* IDevice in Frameworks */ = {isa = PBXBuildFile; productRef = 825E55C5302D5A2700392655 /* IDevice */; };
 		825E55C8302D621900392655 /* OnDeviceClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 825E55C7302D621900392655 /* OnDeviceClient.swift */; };
 		4F76C02C44A8428F87F9C61F /* WireGuardProxy.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD7F6D6B6A454C2394CBD550 /* WireGuardProxy.swift */; };
+		86539BEFEC454199B48FABDC /* PairingPortDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D0403E33F4B47FC820F9F14 /* PairingPortDiscovery.swift */; };
 		825E55CC302E69CE00392655 /* RemoteAltServerSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 825E55CB302E69CE00392655 /* RemoteAltServerSetupView.swift */; };
 		238D23144B6541D180CC5C4E /* WireGuardProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39F48733C4F14C738D4D1146 /* WireGuardProfile.swift */; };
 		826DFD67304B80080046A042 /* RemoteAltServerSetupComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 826DFD66304B80080046A042 /* RemoteAltServerSetupComponents.swift */; };
@@ -855,6 +856,7 @@
 		823E345D305A00E900EBB2DE /* LocalAnisetteDataManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalAnisetteDataManager.swift; sourceTree = "<group>"; };
 		825E55C7302D621900392655 /* OnDeviceClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceClient.swift; sourceTree = "<group>"; };
 		AD7F6D6B6A454C2394CBD550 /* WireGuardProxy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WireGuardProxy.swift; sourceTree = "<group>"; };
+		7D0403E33F4B47FC820F9F14 /* PairingPortDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingPortDiscovery.swift; sourceTree = "<group>"; };
 		825E55CB302E69CE00392655 /* RemoteAltServerSetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteAltServerSetupView.swift; sourceTree = "<group>"; };
 		39F48733C4F14C738D4D1146 /* WireGuardProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WireGuardProfile.swift; sourceTree = "<group>"; };
 		826DFD66304B80080046A042 /* RemoteAltServerSetupComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteAltServerSetupComponents.swift; sourceTree = "<group>"; };
@@ -2188,6 +2190,7 @@
 				D5399FAF2BE56B120038DDEF /* JoinPatreonViewController.xib */,
 				825E55C7302D621900392655 /* OnDeviceClient.swift */,
 				AD7F6D6B6A454C2394CBD550 /* WireGuardProxy.swift */,
+				7D0403E33F4B47FC820F9F14 /* PairingPortDiscovery.swift */,
 			);
 			path = "Managing Apps";
 			sourceTree = "<group>";
@@ -3819,6 +3822,7 @@
 				BFE6326C22A86FF300F30809 /* AuthenticationOperation.swift in Sources */,
 				825E55C8302D621900392655 /* OnDeviceClient.swift in Sources */,
 				4F76C02C44A8428F87F9C61F /* WireGuardProxy.swift in Sources */,
+				86539BEFEC454199B48FABDC /* PairingPortDiscovery.swift in Sources */,
 				BFF435D8255CBDAB00DD724F /* ALTApplication+AltStoreApp.swift in Sources */,
 				BF4B78FE24B3D1DB008AB4AC /* SceneDelegate.swift in Sources */,
 				D543C27A3034F7D9009869A6 /* PairDeviceOperation.swift in Sources */,
@@ -4394,7 +4398,7 @@
 				CODE_SIGN_ENTITLEMENTS = AltWidget/AltWidgetExtension.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 78;
+				CURRENT_PROJECT_VERSION = 79;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_ASSET_PATHS = AltWidget/Previews.xcassets;
 				DEVELOPMENT_TEAM = 6XVY5G3U44;
@@ -4426,7 +4430,7 @@
 				CODE_SIGN_ENTITLEMENTS = AltWidget/AltWidgetExtension.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 78;
+				CURRENT_PROJECT_VERSION = 79;
 				DEVELOPMENT_ASSET_PATHS = AltWidget/Previews.xcassets;
 				DEVELOPMENT_TEAM = 6XVY5G3U44;
 				INFOPLIST_FILE = AltWidget/Info.plist;
@@ -4586,7 +4590,7 @@
 				CODE_SIGN_ENTITLEMENTS = AltStore/AltStore.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 78;
+				CURRENT_PROJECT_VERSION = 79;
 				DEVELOPMENT_TEAM = 6XVY5G3U44;
 				ENABLE_BITCODE = NO;
 				INFOPLIST_FILE = AltStore/Info.plist;
@@ -4621,7 +4625,7 @@
 				CODE_SIGN_ENTITLEMENTS = AltStore/AltStore.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 78;
+				CURRENT_PROJECT_VERSION = 79;
 				DEVELOPMENT_TEAM = 6XVY5G3U44;
 				ENABLE_BITCODE = NO;
 				INFOPLIST_FILE = AltStore/Info.plist;

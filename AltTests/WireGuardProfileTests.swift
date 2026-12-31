@@ -6,6 +6,7 @@
 import CryptoKit
 import XCTest
 @testable import AltStore
+import AltStoreCore
 
 final class WireGuardProfileTests: XCTestCase
 {
@@ -34,5 +35,36 @@ final class WireGuardProfileTests: XCTestCase
         XCTAssertTrue(client.publicKey.rawRepresentation == identity.clientPublicKey)
         let server = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: identity.serverSecret)
         XCTAssertTrue(lines.contains("PublicKey = " + server.publicKey.rawRepresentation.base64EncodedString()))
+    }
+
+    func testPairingUsesLocalAdvertisementsBeforeTheLegacyPort()
+    {
+        XCTAssertEqual(PairingPortDiscovery.candidates(advertised: [0, 62000, 62000, 61999], excluding: nil),
+                       [62000, 61999, 49152])
+        XCTAssertEqual(PairingPortDiscovery.candidates(advertised: [], excluding: nil), [49152])
+    }
+
+    func testPairingSkipsAStalePortOnRediscovery()
+    {
+        XCTAssertEqual(PairingPortDiscovery.candidates(advertised: [62000, 62001], excluding: 62000),
+                       [62001, 49152])
+        XCTAssertEqual(PairingPortDiscovery.candidates(advertised: [49152, 62002], excluding: 49152), [62002])
+    }
+
+    func testRefreshingAltStoreRestoresOriginalTaskIDsBeforeSigningAgain()
+    {
+        let original = "com.rileytestut.AltStore"
+        let signed = "com.TEAM." + original
+        var info: [String: Any] = [
+            "CFBundleIdentifier": signed,
+            Bundle.Info.backgroundTaskIDs: [signed + ".Refresh", signed + ".*", signed + "Extra.Task", "unrelated"]
+        ]
+        for _ in 1...2
+        {
+            Bundle.Info.restoreBundleIdentifier(original, in: &info)
+            XCTAssertEqual(info["CFBundleIdentifier"] as? String, original)
+            XCTAssertEqual(info[Bundle.Info.backgroundTaskIDs] as? [String],
+                           [original + ".Refresh", original + ".*", signed + "Extra.Task", "unrelated"])
+        }
     }
 }

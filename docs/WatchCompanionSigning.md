@@ -31,7 +31,7 @@ Standalone Watch-only app installation is outside this change.
 
 The profile uses fresh keys stored in this iPhone's Keychain. Exporting again reuses them. **Reset Remote AltServer** removes the keys and pairing information. Delete the old profile in WireGuard and import a new one after resetting. Do not share the configuration file.
 
-Only `10.7.0.1/32` is routed to a local listener on `127.0.0.1:51820`. AltStore starts it when the profile is active and checks the actual device connection. Remote signing still requires Wi-Fi, access to Apple services and an Anisette server. The tunnel does not change provisioning limits or enroll existing Xcode apps.
+Only `10.7.0.1/32` is routed to a local listener on `127.0.0.1:51820`. AltStore starts it when the profile is active and checks the actual device connection. It looks up the iPhone’s own pairing service using local-only Bonjour, retries discovery if a previously working port stops responding, and falls back to 49152 if necessary. It uses the same port for the connection test, installation and Watch transfer. Remote signing still requires Wi-Fi, access to Apple services and an Anisette server. The tunnel does not change provisioning limits or enroll existing Xcode apps.
 
 The local adapter builds on [GambleGuy's WireGuard integration](https://github.com/GambleGuy/AltStore-Watch-WireGuard/commit/d853801f26cb1adf4b2d5d875746d9a9b5d77e20) and [Jackson Coxson's em_proxy](https://github.com/jkcoxson/em_proxy/tree/f7104143278a907305103de848dadbb4189fa7ea) using [BoringTun](https://github.com/cloudflare/boringtun).
 
