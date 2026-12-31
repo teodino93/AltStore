@@ -54,10 +54,19 @@ struct RemoteAltServerView: View
                     }
                 }
             } footer: {
-                Text(isConnected ? "The remote AltServer is ready to sideload apps." : "Turn on Wi-Fi and LocalDevVPN to connect.")
+                Text(isConnected ? "The remote AltServer is ready to sideload apps." : "Turn on Wi-Fi and connect with WireGuard or LocalDevVPN.")
             }
             .listSectionSpacing(10) // Visually differentiates sections of different types.
             
+            Section {
+                WireGuardProfileButton()
+                Link("Get WireGuard", destination: URL(string: "https://apps.apple.com/app/id1441195209")!)
+            } header: {
+                Text("Local VPN")
+            } footer: {
+                Text("Save the private profile on this iPhone. Import it in WireGuard, turn on AltStore and delete the exported file. If you already use LocalDevVPN, you can keep using it.")
+            }
+
             if let availableServers
             {
                 Section("Popular") {
@@ -125,10 +134,10 @@ struct RemoteAltServerView: View
                 }
                 .confirmationDialog("Are you sure you want to reset Remote AltServer?", isPresented: $isShowingClearConfirmation, titleVisibility: .visible) {
                     SwiftUI.Button("Reset", role: .destructive) {
-                        clearRemoteAltServer()
+                        Task { await clearRemoteAltServer() }
                     }
                 } message: {
-                    Text("You'll need to go through setup again to use it.")
+                    Text("This removes the local WireGuard keys. Delete the old AltStore tunnel in WireGuard before importing a new profile.")
                 }
             }
         }
@@ -137,7 +146,7 @@ struct RemoteAltServerView: View
         .task { await loadServers() }
         .refreshable { await loadServers() }
         .task { await monitorConnection() }
-        .alert("Couldn't select server", isPresented: $isShowingError) {
+        .alert("Remote AltServer", isPresented: $isShowingError) {
             SwiftUI.Button("OK", role: .cancel) { }
         } message: { Text(errorMessage) }
     }
@@ -241,8 +250,15 @@ private extension RemoteAltServerView
         }
     }
     
-    func clearRemoteAltServer()
+    func clearRemoteAltServer() async
     {
+        do { try await WireGuardProxy.shared.reset() }
+        catch
+        {
+            errorMessage = String(localized: "Couldn’t remove the local WireGuard keys. Unlock your iPhone and try again.")
+            isShowingError = true
+            return
+        }
         UserDefaults.shared.prefersRemoteAltServer = false
         Keychain.shared.devicePairingFile = nil
         AppManager.shared.deleteEmbeddedPairingFile()

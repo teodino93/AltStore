@@ -16,7 +16,7 @@ import AltSign
 /// Installs apps and manages provisioning profiles on this device itself, over the loopback VPN. Each operation opens and closes its own tunnel.
 final class OnDeviceClient: Sendable
 {
-    private static let tunnelHost = "10.7.0.1" // The address LocalDevVPN assigns to this device (must match the VPN's configured address).
+    private static let tunnelHost = "10.7.0.1" // Local service address shared by both VPN profiles.
     private static let tunnelPort: UInt16 = 49152 // The fixed port iOS's pairing service listens on.
     
     private static let tunnelAddress: sockaddr_in = {
@@ -205,6 +205,30 @@ final class OnDeviceClient: Sendable
     // Can block while waiting for a response, so it's async to keep callers off the main thread.
     @concurrent
     static func isReachable() async -> Bool
+    {
+        let proxy = WireGuardProxy.shared
+        let state = await proxy.prepare()
+        guard state != .unavailable else { return false }
+        if await probe() { return true }
+        guard state == .running, !Task.isCancelled,
+              await proxy.prepare(recovering: true) == .running else { return false }
+
+        // A newly activated tunnel may need a handshake, even when the interface is already up.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(9))
+        while ContinuousClock.now < deadline
+        {
+            do { try await Task.sleep(for: .milliseconds(500)) }
+            catch { return false }
+            guard WireGuardProxy.hasInterface() else {
+                await proxy.stop()
+                return false
+            }
+            if await probe() { return true }
+        }
+        return false
+    }
+
+    private static func probe() async -> Bool
     {
         // Give up if the device hasn't responded in a second. Normally connects in a few ms.
         let tcpOptions = NWProtocolTCP.Options()
@@ -486,7 +510,7 @@ struct OnDeviceError: ALTLocalizedError
         switch self.code
         {
         case .invalidPairingFile, .pairingNotTrusted: return String(localized: "Reset remote AltServer in AltStore’s settings, then set it up again.")
-        case .connectionFailed: return String(localized: "Make sure Wi-Fi and LocalDevVPN are both connected, then try again.")
+        case .connectionFailed: return String(localized: "Connect to Wi-Fi and turn on the AltStore tunnel in WireGuard or LocalDevVPN.")
         case .serviceFailed: return String(localized: "Try again. If the problem continues, try restarting your device.")
         }
     }

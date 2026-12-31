@@ -44,14 +44,14 @@ AltSign is my internal framework used by both AltStore and AltServer to communic
 ### Roxas
 Roxas is my internal framework used across all my iOS projects, developed to simplify a variety of common tasks used in iOS development. For more info, check the [Roxas repo](https://github.com/rileytestut/roxas).
 
-For Apple Watch companion signing behavior, provisioning requirements, refresh limitations, and regression validation, see [Watch companion signing](docs/WatchCompanionSigning.md).
+For Apple Watch companion signing, optional local WireGuard setup for Remote AltServer, and regression validation, see [Watch companion signing](docs/WatchCompanionSigning.md).
 
 ## Compilation Instructions
 AltStore and AltServer are both fairly straightforward to compile and run if you're already an iOS or macOS developer. To compile AltStore and/or AltServer:
 
 1. Clone the repository 
 	``` 
-	git clone -b feature/watch-companion https://github.com/teodino93/AltStore.git
+	git clone -b feature/watch-wireguard https://github.com/teodino93/AltStore.git
 	```
 2. Prepare the [Watch dependencies](docs/WatchCompanionSigning.md#build-on-apple-silicon) with Rust and Python 3 on Apple Silicon.
 	```

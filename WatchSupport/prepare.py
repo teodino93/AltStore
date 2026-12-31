@@ -105,7 +105,14 @@ def main():
         (ldid, "ldid-companion.patch"),
         (ldid, "ldid-arm64_32.patch"),
     ])
-    idevice = prepare_source("idevice", [], [("", "idevice-1-watch-install.patch")])
+    idevice = prepare_source("idevice", [], [
+        ("", "idevice-1-watch-install.patch"),
+        ("", "idevice-2-wireguard.patch"),
+    ])
+    reflector = ROOT / "WatchSupport/wireguard.rs"
+    destination = idevice / "ffi/src/wireguard.rs"
+    if not destination.exists() or destination.read_bytes() != reflector.read_bytes():
+        shutil.copyfile(reflector, destination)
     build_idevice(idevice)
     package_idevice(idevice)
 

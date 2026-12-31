@@ -294,9 +294,10 @@ private extension RemoteAltServerSetupView
         @State
         private var isVPNConnected: Bool
         
-        @Environment(\.openURL)
-        private var openURL
-        
+        @State private var usingWireGuard = false
+        @State private var checking = false
+        @State private var retry = 0
+
         init(isVPNConnected: Bool = false, advance: @escaping () -> Void)
         {
             self._isVPNConnected = State(initialValue: isVPNConnected)
@@ -304,15 +305,29 @@ private extension RemoteAltServerSetupView
         }
         
         var body: some View {
-            StepPage(title: "Install LocalDevVPN", subtitle: "Remote AltServer requires LocalDevVPN to sideload apps.") {
-                Image("LocalDevVPN")
+            StepPage(title: isVPNConnected ? "VPN Connected" : "Connect a Local VPN",
+                     subtitle: isVPNConnected ? "Keep the tunnel on for automatic refreshes." : "Save the private profile on this iPhone, import it in WireGuard and turn on AltStore. Delete the file after importing. You can also use LocalDevVPN.") {
+                Image(systemName: "lock.shield")
                     .resizable()
                     .scaledToFit()
-                    .frame(maxHeight: 330)
+                    .frame(maxHeight: 140)
+                    .foregroundStyle(.tint)
             } accessory: {
                 if isVPNConnected
                 {
-                    GlassBadge(content: Text("\(Image(systemName: "circle.fill")) Connected"), color: .green)
+                    GlassBadge(content: Text(usingWireGuard ? "WireGuard connected" : "Connected"), color: .green)
+                }
+                else
+                {
+                    if checking
+                    {
+                        ProgressView("Checking connection…")
+                    }
+                    else
+                    {
+                        SwiftUI.Button("Check Connection") { retry += 1 }
+                    }
+                    Link("Get WireGuard", destination: URL(string: "https://apps.apple.com/app/id1441195209")!)
                 }
             } buttons: {
                 if isVPNConnected
@@ -321,8 +336,8 @@ private extension RemoteAltServerSetupView
                 }
                 else
                 {
-                    SwiftUI.Button("Get LocalDevVPN") { openURL(URL(string: "https://apps.apple.com/app/id6755608044")!) }
-                    
+                    WireGuardProfileButton()
+
                     if #available(iOS 26, *)
                     {
                         SwiftUI.Button("Not Now") { advance() }
@@ -338,15 +353,16 @@ private extension RemoteAltServerSetupView
                 }
             }
             .animation(.default, value: isVPNConnected)
-            .task {
-                isVPNConnected = await OnDeviceClient.isReachable()
-                
-                // Check VPN status whenever the user comes back to the app.
-                // didBecomeActive rather than willEnterForeground because it also fires when Control Center is dismissed.
-                for await _ in NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification)
-                {
-                    isVPNConnected = await OnDeviceClient.isReachable()
-                }
+            .task(id: retry) {
+                checking = true
+                let connected = await OnDeviceClient.isReachable()
+                guard !Task.isCancelled else { return }
+                isVPNConnected = connected
+                usingWireGuard = connected && WireGuardProxy.hasInterface()
+                checking = false
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                retry += 1
             }
         }
     }
@@ -388,7 +404,7 @@ private extension RemoteAltServerSetupView
                         Text("VPN")
                             .font(.headline)
                         
-                        Text("Connect to LocalDevVPN while sideloading apps.")
+                        Text("Keep your AltStore tunnel in WireGuard or LocalDevVPN connected.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }

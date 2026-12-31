@@ -108,6 +108,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         UserDefaults.standard.isDebugModeEnabled = true
         #endif
         
+        if UserDefaults.shared.prefersRemoteAltServer
+        {
+            Task { _ = await WireGuardProxy.shared.prepare() }
+        }
+
         self.prepareForBackgroundFetch()
         
         return true

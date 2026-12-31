@@ -1,0 +1,167 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index eebb872..b33afcf 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -248,6 +248,15 @@ version = "2.11.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "843867be96c8daad0d758b57df9392b6d8d271134fce549de6ce169ff98a92af"
+ 
++[[package]]
++name = "blake2"
++version = "0.10.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
++dependencies = [
++ "digest",
++]
++
+ [[package]]
+ name = "block-buffer"
+ version = "0.10.4"
+@@ -279,6 +288,31 @@ dependencies = [
+  "piper",
+ ]
+ 
++[[package]]
++name = "boringtun"
++version = "0.7.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "15dd6a8a89cbe8997f37ca0cf035e6ea4d64cd2ecea4aed83ffb9f99f7126939"
++dependencies = [
++ "aead",
++ "base64 0.22.1",
++ "blake2",
++ "chacha20poly1305",
++ "hex",
++ "hmac",
++ "ip_network",
++ "ip_network_table",
++ "libc",
++ "nix 0.31.2",
++ "parking_lot",
++ "portable-atomic",
++ "rand_core 0.6.4",
++ "ring",
++ "tracing",
++ "untrusted",
++ "x25519-dalek",
++]
++
+ [[package]]
+ name = "bumpalo"
+ version = "3.20.2"
+@@ -1160,6 +1194,12 @@ version = "0.5.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
+ 
++[[package]]
++name = "hex"
++version = "0.4.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
++
+ [[package]]
+ name = "hkdf"
+ version = "0.12.4"
+@@ -1445,8 +1485,10 @@ dependencies = [
+ name = "idevice-ffi"
+ version = "0.1.0"
+ dependencies = [
++ "boringtun",
+  "cbindgen",
+  "futures",
++ "getrandom 0.3.4",
+  "idevice",
+  "libc",
+  "mdns-sd",
+@@ -1571,6 +1613,28 @@ dependencies = [
+  "mach2",
+ ]
+ 
++[[package]]
++name = "ip_network"
++version = "0.4.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "aa2f047c0a98b2f299aa5d6d7088443570faae494e9ae1305e48be000c9e0eb1"
++
++[[package]]
++name = "ip_network_table"
++version = "0.2.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4099b7cfc5c5e2fe8c5edf3f6f7adf7a714c9cc697534f63a5a5da30397cb2c0"
++dependencies = [
++ "ip_network",
++ "ip_network_table-deps-treebitmap",
++]
++
++[[package]]
++name = "ip_network_table-deps-treebitmap"
++version = "0.5.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "8e537132deb99c0eb4b752f0346b6a836200eaaa3516dd7e5514b63930a09e5d"
++
+ [[package]]
+ name = "ipnet"
+ version = "2.12.0"
+@@ -2320,6 +2384,12 @@ dependencies = [
+  "universal-hash",
+ ]
+ 
++[[package]]
++name = "portable-atomic"
++version = "1.15.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
++
+ [[package]]
+ name = "potential_utf"
+ version = "0.1.4"
+@@ -2676,7 +2746,7 @@ dependencies = [
+  "security-framework",
+  "security-framework-sys",
+  "webpki-root-certs",
+- "windows-sys 0.52.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -3754,7 +3824,7 @@ version = "0.1.11"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
+ dependencies = [
+- "windows-sys 0.52.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+diff --git a/ffi/Cargo.toml b/ffi/Cargo.toml
+index 91bd981..80139a2 100644
+--- a/ffi/Cargo.toml
++++ b/ffi/Cargo.toml
+@@ -5,6 +5,7 @@ edition = "2024"
+ 
+ 
+ [dependencies]
++boringtun = "=0.7.1"
+ idevice = { path = "../idevice", default-features = false }
+ futures = { version = "0.3", optional = true }
+ tracing = { version = "0.1.41" }
+@@ -130,3 +131,6 @@ cbindgen = "0.29.0"
+ 
+ [lib]
+ crate-type = ["staticlib", "cdylib", "rlib"]
++
++[dev-dependencies]
++getrandom = "0.3"
+diff --git a/ffi/src/lib.rs b/ffi/src/lib.rs
+index 87177b7..dbe1f0e 100644
+--- a/ffi/src/lib.rs
++++ b/ffi/src/lib.rs
+@@ -12,6 +12,7 @@ pub mod bt_packet_logger;
+ pub mod companion_proxy;
+ #[cfg(all(feature = "companion_proxy", feature = "core_device_proxy", feature = "rsd"))]
+ pub mod watch_install;
++mod wireguard;
+ #[cfg(feature = "core_device")]
+ pub mod core_device;
+ #[cfg(feature = "core_device_proxy")]

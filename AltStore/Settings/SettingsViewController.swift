@@ -327,7 +327,7 @@ private extension SettingsViewController
             }
             else
             {
-                settingsHeaderFooterView.secondaryLabel.text = NSLocalizedString("Enable Background Refresh to automatically refresh apps in the background when connected to the same Wi-Fi as AltServer.", comment: "")
+                settingsHeaderFooterView.secondaryLabel.text = NSLocalizedString("Enable Background Refresh to refresh apps automatically. Use Wi-Fi with your local VPN for Remote AltServer, or join the same network as your computer for desktop AltServer.", comment: "")
             }
             
         case .display:
@@ -366,7 +366,7 @@ private extension SettingsViewController
             else
             {
                 settingsHeaderFooterView.secondaryLabel.text = self.isRemoteAltServerConfigured
-                    ? NSLocalizedString("When enabled, AltStore will sideload apps using a remote AltServer instead of a computer.", comment: "")
+                    ? NSLocalizedString("To refresh without a computer, use Wi-Fi and a local VPN. Tap Server to export your WireGuard profile.", comment: "")
                     : NSLocalizedString("Set up Remote AltServer to sideload apps without a computer.", comment: "")
             }
             
@@ -518,6 +518,7 @@ private extension SettingsViewController
     @IBAction func togglePrefersRemoteAltServer(_ sender: UISwitch)
     {
         UserDefaults.shared.prefersRemoteAltServer = sender.isOn
+        if !sender.isOn { Task { await WireGuardProxy.shared.stop() } }
     }
     
     @IBAction func toggleIsBundleIDRandomizationEnabled(_ sender: UISwitch)
