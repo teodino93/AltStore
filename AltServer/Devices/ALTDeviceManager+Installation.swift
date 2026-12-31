@@ -610,41 +610,29 @@ private extension ALTDeviceManager
                 
                 if let certificate = altstoreCertificate ?? certificates.first
                 {
-                    if team.type != .free
-                    {
-                        DispatchQueue.main.sync {
-                            let alert = NSAlert()
-                            alert.messageText = NSLocalizedString("Installing this app will revoke your iOS development certificate.", comment: "")
-                            alert.informativeText = NSLocalizedString("""
-    This will not affect apps you've submitted to the App Store, but may cause apps you've installed to your devices with Xcode to stop working until you reinstall them.
+                    DispatchQueue.main.async {
+                        let alert = NSAlert()
+                        alert.alertStyle = .warning
+                        alert.messageText = NSLocalizedString("Installing this app will revoke your iOS development certificate.", comment: "")
+                        alert.informativeText = NSLocalizedString("Apps installed with Xcode on your iPhone and Apple Watch may stop working until you sign and install them again.", comment: "")
+                        alert.addButton(withTitle: NSLocalizedString("Cancel", comment: ""))
+                        alert.addButton(withTitle: NSLocalizedString("Revoke Certificate and Install", comment: ""))
+                        NSRunningApplication.current.activate(options: .activateIgnoringOtherApps)
 
-    To prevent this from happening, feel free to try again with another Apple ID.
-    """, comment: "")
-                            
-                            alert.addButton(withTitle: NSLocalizedString("Continue", comment: ""))
-                            alert.addButton(withTitle: NSLocalizedString("Cancel", comment: ""))
-                            
-                            NSRunningApplication.current.activate(options: .activateIgnoringOtherApps)
-                            
-                            let buttonIndex = alert.runModal()
-                            if buttonIndex == NSApplication.ModalResponse.alertSecondButtonReturn
+                        guard alert.runModal() == .alertSecondButtonReturn else {
+                            return completionHandler(.failure(OperationError(.cancelled)))
+                        }
+
+                        ALTAppleAPI.shared.revoke(certificate, for: team, session: session) { (success, error) in
+                            do
                             {
-                                isCancelled = true
+                                try Result(success, error).get()
+                                addCertificate()
                             }
-                        }
-                        
-                        guard !isCancelled else { return completionHandler(.failure(OperationError(.cancelled))) }
-                    }
-                    
-                    ALTAppleAPI.shared.revoke(certificate, for: team, session: session) { (success, error) in
-                        do
-                        {
-                            try Result(success, error).get()
-                            addCertificate()
-                        }
-                        catch
-                        {
-                            completionHandler(.failure(error))
+                            catch
+                            {
+                                completionHandler(.failure(error))
+                            }
                         }
                     }
                 }
@@ -670,20 +658,23 @@ private extension ALTDeviceManager
                 
                 var profiles = [application.bundleIdentifier: profile]
                 var error: Error?
+                let profilesLock = NSLock()
                 
                 let dispatchGroup = DispatchGroup()
                 
-                for appExtension in application.appExtensions
+                for appExtension in application.nestedApplications
                 {
                     dispatchGroup.enter()
                     
                     self.prepareProvisioningProfile(for: appExtension, parentApp: application, device: device, team: team, session: session) { (result) in
+                        profilesLock.lock()
                         switch result
                         {
                         case .failure(let e): error = e
                         case .success(let profile): profiles[appExtension.bundleIdentifier] = profile
                         }
                         
+                        profilesLock.unlock()
                         dispatchGroup.leave()
                     }
                 }
@@ -721,7 +712,10 @@ private extension ALTDeviceManager
             updatedParentBundleID = parentBundleID + "." + team.identifier // Append just team identifier to make it harder to track.
         }
         
-        let bundleID = application.bundleIdentifier.replacingOccurrences(of: parentBundleID, with: updatedParentBundleID)
+        guard application.bundleIdentifier == parentBundleID || application.bundleIdentifier.hasPrefix(parentBundleID + ".") else {
+            return completionHandler(.failure(ALTError(.invalidApp)))
+        }
+        let bundleID = updatedParentBundleID + application.bundleIdentifier.dropFirst(parentBundleID.count)
         
         let preferredName: String
         
@@ -749,8 +743,14 @@ private extension ALTDeviceManager
                             {
                                 let appID = try result.get()
                                 
-                                self.fetchProvisioningProfile(for: appID, device: device, team: team, session: session) { (result) in
-                                    completionHandler(result)
+                                self.fetchProvisioningProfile(for: appID, deviceType: application.isWatchOSApplication ? .applewatch : device.type, team: team, session: session) { (result) in
+                                    do
+                                    {
+                                        let profile = try result.get()
+                                        try application.validateWatchProvisioningProfile(profile)
+                                        completionHandler(.success(profile))
+                                    }
+                                    catch { completionHandler(.failure(error)) }
                                 }
                             }
                             catch
@@ -957,18 +957,19 @@ private extension ALTDeviceManager
         }
     }
     
-    func fetchProvisioningProfile(for appID: ALTAppID, device: ALTDevice, team: ALTTeam, session: ALTAppleAPISession, completionHandler: @escaping (Result<ALTProvisioningProfile, Error>) -> Void)
+    func fetchProvisioningProfile(for appID: ALTAppID, deviceType: ALTDeviceType, team: ALTTeam, session: ALTAppleAPISession, completionHandler: @escaping (Result<ALTProvisioningProfile, Error>) -> Void)
     {
-        ALTAppleAPI.shared.fetchProvisioningProfile(for: appID, deviceType: device.type, team: team, session: session) { (profile, error) in
+        ALTAppleAPI.shared.fetchProvisioningProfile(for: appID, deviceType: deviceType, team: team, session: session) { (profile, error) in
             completionHandler(Result(profile, error))
         }
     }
     
     func install(_ application: ALTApplication, to device: ALTDevice, team: ALTTeam, certificate: ALTCertificate, profiles: [String: ALTProvisioningProfile], completionHandler: @escaping (Result<Void, Error>) -> Void)
     {
-        func prepare(_ bundle: Bundle, additionalInfoDictionaryValues: [String: Any] = [:]) throws
+        func prepare(_ app: ALTApplication, additionalInfoDictionaryValues: [String: Any] = [:]) throws
         {
-            guard let identifier = bundle.bundleIdentifier else { throw ALTError(.missingAppBundle) }
+            let bundle = app.bundle
+            let identifier = app.bundleIdentifier
             guard let profile = profiles[identifier] else { throw ALTError(.missingProvisioningProfile) }
             guard var infoDictionary = bundle.completeInfoDictionary else { throw ALTError(.missingInfoPlist) }
             
@@ -1041,12 +1042,13 @@ private extension ALTDeviceManager
                     additionalValues[Bundle.Info.serverID] = UserDefaults.standard.serverID
                 }
                 
-                try prepare(appBundle, additionalInfoDictionaryValues: additionalValues)
-                
-                for appExtension in application.appExtensions
+                let nestedApplications = application.nestedApplications
+                try application.remapBundleIdentifiers(profiles.mapValues { $0.bundleIdentifier })
+                try prepare(application, additionalInfoDictionaryValues: additionalValues)
+
+                for appExtension in nestedApplications
                 {
-                    guard let bundle = Bundle(url: appExtension.fileURL) else { throw ALTError(.missingAppBundle) }
-                    try prepare(bundle)
+                    try prepare(appExtension)
                 }
                 
                 let resigner = ALTSigner(team: team, certificate: certificate)

@@ -645,9 +645,38 @@ private extension AuthenticationOperation
         }
     }
     
+    /// Registration is optional. Never guess which Watch to register or block phone sign-in.
+    func registerPairedWatch(team: ALTTeam, session: ALTAppleAPISession) async
+    {
+        do
+        {
+            let udids = try await AppManager.shared.makeOnDeviceClient().pairedWatchUDIDs()
+            guard udids.count == 1, let udid = udids.first else {
+                Logger.sideload.notice("Watch registration skipped. Expected exactly one paired Watch.")
+                return
+            }
+
+            _ = try await ALTAppleAPI.shared.registerDevice(name: "Apple Watch", identifier: udid, type: .applewatch, team: team, session: session)
+            Logger.sideload.notice("Apple Watch registered.")
+        }
+        catch ALTAppleAPIError.deviceAlreadyRegistered
+        {
+            Logger.sideload.notice("Apple Watch already registered.")
+        }
+        catch
+        {
+            Logger.sideload.notice("Watch registration failed: \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
     func registerCurrentDevice(for team: ALTTeam, session: ALTAppleAPISession, completionHandler: @escaping (Result<ALTDevice, Error>) -> Void)
     {
         Task<Void, Never> { @MainActor in
+            if UserDefaults.shared.prefersRemoteAltServer
+            {
+                await self.registerPairedWatch(team: team, session: session)
+            }
+
             do
             {
                 let devices = try await ALTAppleAPI.shared.fetchDevices(for: team, types: [.iphone, .ipad], session: session)

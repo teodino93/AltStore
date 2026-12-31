@@ -126,8 +126,8 @@ private extension ImportCertificateViewController
         Task<Void, Never> {
             do
             {
-                let action = UIAlertAction(title: NSLocalizedString("Skip", comment: ""), style: .destructive)
-                try await self.presentConfirmationAlert(title: NSLocalizedString("Skip Importing Certificate?", comment: ""), message: NSLocalizedString("Apps installed with AltStore on other devices may stop working.", comment: ""), primaryAction: action)
+                let action = UIAlertAction(title: NSLocalizedString("Revoke Certificate", comment: ""), style: .destructive)
+                try await self.presentConfirmationAlert(title: NSLocalizedString("Revoke Existing Development Certificate?", comment: ""), message: NSLocalizedString("Apps installed with Xcode or AltStore on your iPhone and Apple Watch may stop working until you sign and install them again.", comment: ""), primaryAction: action)
                 
                 self.completionHandler?(.failure(CancellationError()))
             }

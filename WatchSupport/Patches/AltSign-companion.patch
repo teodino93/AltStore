@@ -1,0 +1,647 @@
+diff --git a/AltSign/Capabilities/ALTCapabilities.h b/AltSign/Capabilities/ALTCapabilities.h
+index 9c9cc34..4fa07e4 100644
+--- a/AltSign/Capabilities/ALTCapabilities.h
++++ b/AltSign/Capabilities/ALTCapabilities.h
+@@ -17,11 +17,13 @@ extern ALTEntitlement const ALTEntitlementKeychainAccessGroups;
+ extern ALTEntitlement const ALTEntitlementAppGroups;
+ extern ALTEntitlement const ALTEntitlementGetTaskAllow;
+ extern ALTEntitlement const ALTEntitlementTeamIdentifier;
++extern ALTEntitlement const ALTEntitlementHealthKit;
+ extern ALTEntitlement const ALTEntitlementInterAppAudio;
+ extern ALTEntitlement const ALTEntitlementIncreasedMemoryLimit;
+ 
+ // Features
+ typedef NSString *ALTFeature NS_TYPED_EXTENSIBLE_ENUM;
++extern ALTFeature const ALTFeatureHealthKit;
+ extern ALTFeature const ALTFeatureGameCenter;
+ extern ALTFeature const ALTFeatureAppGroups;
+ extern ALTFeature const ALTFeatureInterAppAudio;
+diff --git a/AltSign/Capabilities/ALTCapabilities.m b/AltSign/Capabilities/ALTCapabilities.m
+index 669bc90..65a9126 100644
+--- a/AltSign/Capabilities/ALTCapabilities.m
++++ b/AltSign/Capabilities/ALTCapabilities.m
+@@ -17,7 +17,10 @@
+ ALTEntitlement const ALTEntitlementInterAppAudio = @"inter-app-audio";
+ ALTEntitlement const ALTEntitlementIncreasedMemoryLimit = @"com.apple.developer.kernel.increased-memory-limit";
+ 
++ALTEntitlement const ALTEntitlementHealthKit = @"com.apple.developer.healthkit";
++
+ // Features
++ALTFeature const ALTFeatureHealthKit = @"HEALTHKIT";
+ ALTFeature const ALTFeatureGameCenter = @"gameCenter";
+ ALTFeature const ALTFeatureAppGroups = @"APG3427HIY";
+ ALTFeature const ALTFeatureInterAppAudio = @"IAD53UNK2F";
+@@ -38,6 +41,10 @@ _Nullable ALTEntitlement ALTEntitlementForFeature(ALTFeature feature)
+         return ALTEntitlementIncreasedMemoryLimit;
+     }
+     
++    else if ([feature isEqualToString:ALTFeatureHealthKit])
++    {
++        return ALTEntitlementHealthKit;
++    }
+     return nil;
+ }
+ 
+@@ -56,12 +63,16 @@ _Nullable ALTFeature ALTFeatureForEntitlement(ALTEntitlement entitlement)
+         return ALTFeatureIncreasedMemoryLimit;
+     }
+     
++    else if ([entitlement isEqualToString:ALTEntitlementHealthKit])
++    {
++        return ALTFeatureHealthKit;
++    }
+     return nil;
+ }
+ 
+ BOOL ALTFeatureIsLegacy(ALTFeature feature)
+ {
+-    if ([feature isEqualToString:ALTFeatureIncreasedMemoryLimit])
++    if ([feature isEqualToString:ALTFeatureIncreasedMemoryLimit] || [feature isEqualToString:ALTFeatureHealthKit])
+     {
+         return NO;
+     }
+diff --git a/AltSign/Model/ALTApplication.h b/AltSign/Model/ALTApplication.h
+index 773cda2..59c0d4b 100644
+--- a/AltSign/Model/ALTApplication.h
++++ b/AltSign/Model/ALTApplication.h
+@@ -31,8 +31,18 @@ NS_ASSUME_NONNULL_BEGIN
+ #endif
+ 
+ @property (nonatomic, readonly, nullable) ALTProvisioningProfile *provisioningProfile;
++// Immediate PlugIns/*.appex only, retained for callers that count iOS extension slots.
+ @property (nonatomic, readonly) NSSet<ALTApplication *> *appExtensions;
+ 
++// All embedded apps and extensions, recursively, excluding self. Includes Watch/*.app
++// and the Watch app inside a first-generation WatchKit extension.
++@property (nonatomic, readonly) NSArray<ALTApplication *> *nestedApplications;
++@property (nonatomic, readonly) BOOL isWatchOSApplication;
++
++// Uses exact identifiers, including WatchKit dependency keys. Does not change entitlements.
++- (BOOL)remapBundleIdentifiers:(NSDictionary<NSString *, NSString *> *)identifiers error:(NSError **)error;
++- (BOOL)validateWatchProvisioningProfile:(ALTProvisioningProfile *)profile error:(NSError **)error;
++
+ @property (nonatomic, readonly) NSOperatingSystemVersion minimumiOSVersion;
+ @property (nonatomic, readonly) ALTDeviceType supportedDeviceTypes;
+ 
+diff --git a/AltSign/Model/ALTApplication.mm b/AltSign/Model/ALTApplication.mm
+index 2865312..785dd21 100644
+--- a/AltSign/Model/ALTApplication.mm
++++ b/AltSign/Model/ALTApplication.mm
+@@ -8,6 +8,7 @@
+ 
+ #import "ALTApplication.h"
+ #import "ALTProvisioningProfile.h"
++#import "NSError+ALTErrors.h"
+ 
+ #include "alt_ldid.hpp"
+ 
+@@ -22,6 +23,31 @@ ALTDeviceType ALTDeviceTypeFromUIDeviceFamily(NSInteger deviceFamily)
+     }
+ }
+ 
++// Provisioning arrays can authorize a wildcard (for example associated domains).
++static BOOL ALTWatchEntitlementValueIsAllowed(id required, id allowed)
++{
++    if (allowed == nil) { return NO; }
++    if ([required isKindOfClass:NSArray.class])
++    {
++        if (![allowed isKindOfClass:NSArray.class]) { return NO; }
++        for (id value in required)
++        {
++            BOOL found = NO;
++            for (id permitted in allowed)
++            {
++                if (ALTWatchEntitlementValueIsAllowed(value, permitted)) { found = YES; break; }
++            }
++            if (!found) { return NO; }
++        }
++        return YES;
++    }
++    if ([required isKindOfClass:NSString.class] && [allowed isKindOfClass:NSString.class] && [allowed hasSuffix:@"*"])
++    {
++        return [allowed length] == 1 || [required hasPrefix:[allowed substringToIndex:[allowed length] - 1]];
++    }
++    return [required isEqual:allowed];
++}
++
+ @interface ALTApplication ()
+ 
+ @property (nonatomic, copy, nullable, readonly) NSString *iconName;
+@@ -227,4 +253,132 @@ - (ALTProvisioningProfile *)provisioningProfile
+     return appExtensions;
+ }
+ 
++- (NSArray<ALTApplication *> *)nestedApplications
++{
++    NSMutableArray<ALTApplication *> *children = [NSMutableArray arrayWithArray:self.appExtensions.allObjects];
++    NSMutableArray<NSURL *> *directories = [NSMutableArray arrayWithObject:[self.fileURL URLByAppendingPathComponent:@"Watch"]];
++    if ([self.fileURL.pathExtension.lowercaseString isEqualToString:@"appex"])
++    {
++        // watchOS 1 packaged the Watch app inside the iOS WatchKit extension.
++        [directories addObject:self.fileURL];
++    }
++
++    for (NSURL *directory in directories)
++    {
++        NSArray<NSURL *> *URLs = [[NSFileManager defaultManager] contentsOfDirectoryAtURL:directory includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
++        for (NSURL *URL in URLs)
++        {
++            if (![URL.pathExtension.lowercaseString isEqualToString:@"app"]) { continue; }
++            ALTApplication *app = [[ALTApplication alloc] initWithFileURL:URL];
++            if (app != nil) { [children addObject:app]; }
++        }
++    }
++
++    [children sortUsingComparator:^NSComparisonResult(ALTApplication *a, ALTApplication *b) {
++        return [a.fileURL.path compare:b.fileURL.path];
++    }];
++    NSMutableArray<ALTApplication *> *applications = [NSMutableArray array];
++    for (ALTApplication *child in children)
++    {
++        [applications addObject:child];
++        [applications addObjectsFromArray:child.nestedApplications];
++    }
++    return applications;
++}
++
++- (BOOL)isWatchOSApplication
++{
++    NSDictionary *info = [NSDictionary dictionaryWithContentsOfURL:[self.fileURL URLByAppendingPathComponent:@"Info.plist"]];
++    return [info[@"DTPlatformName"] isEqual:@"watchos"] ||
++        [info[@"CFBundleSupportedPlatforms"] containsObject:@"WatchOS"] ||
++        [info[@"WKApplication"] boolValue] || [info[@"WKWatchKitApp"] boolValue];
++}
++
++- (BOOL)remapBundleIdentifiers:(NSDictionary<NSString *,NSString *> *)identifiers error:(NSError **)error
++{
++    NSArray<ALTApplication *> *applications = [@[self] arrayByAddingObjectsFromArray:self.nestedApplications];
++    NSMutableDictionary<NSURL *, NSDictionary *> *updates = [NSMutableDictionary dictionary];
++    for (ALTApplication *app in applications)
++    {
++        NSURL *URL = [app.fileURL URLByAppendingPathComponent:@"Info.plist"];
++        NSMutableDictionary *info = [[NSDictionary dictionaryWithContentsOfURL:URL] mutableCopy];
++        NSString *identifier = identifiers[app.bundleIdentifier];
++        if (info == nil || identifier == nil)
++        {
++            if (error) { *error = [NSError errorWithDomain:AltSignErrorDomain code:ALTErrorInvalidApp userInfo:nil]; }
++            return NO;
++        }
++        info[@"CFBundleIdentifier"] = identifier;
++        for (NSString *key in @[@"WKCompanionAppBundleIdentifier", @"WKAppBundleIdentifier"])
++        {
++            NSString *original = info[key];
++            if (original == nil) { continue; }
++            if (identifiers[original] == nil)
++            {
++                if (error) { *error = [NSError errorWithDomain:AltSignErrorDomain code:ALTErrorInvalidApp userInfo:@{NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat:@"No bundle identifier mapping for %@ (%@).", original, key]}]; }
++                return NO;
++            }
++            info[key] = identifiers[original];
++        }
++        NSMutableDictionary *extension = [info[@"NSExtension"] mutableCopy];
++        NSMutableDictionary *attributes = [extension[@"NSExtensionAttributes"] mutableCopy];
++        NSString *watchIdentifier = attributes[@"WKAppBundleIdentifier"];
++        if (watchIdentifier != nil)
++        {
++            if (identifiers[watchIdentifier] == nil)
++            {
++                if (error) { *error = [NSError errorWithDomain:AltSignErrorDomain code:ALTErrorInvalidApp userInfo:nil]; }
++                return NO;
++            }
++            attributes[@"WKAppBundleIdentifier"] = identifiers[watchIdentifier];
++            extension[@"NSExtensionAttributes"] = attributes;
++            info[@"NSExtension"] = extension;
++        }
++        updates[URL] = info;
++    }
++    // Validate the entire mapping before writing any plists.
++    for (NSURL *URL in updates)
++    {
++        if (![updates[URL] writeToURL:URL error:error]) { return NO; }
++    }
++    return YES;
++}
++
++- (BOOL)validateWatchProvisioningProfile:(ALTProvisioningProfile *)profile error:(NSError **)error
++{
++    if (!self.isWatchOSApplication) { return YES; }
++    NSString *reason = nil;
++    // Embedded companions use the iOS provisioning family. Valid profiles may
++    // list only iOS (plus other iOS-family platforms), without a watchOS entry.
++    if (![profile.platforms containsObject:@"iOS"] && ![profile.platforms containsObject:@"watchOS"])
++    {
++        reason = @"The provisioning profile does not support the iOS/watchOS app family.";
++    }
++    else
++    {
++        // Do not silently remove Watch capabilities when the account/profile cannot grant them.
++        // Identity and app groups are remapped separately by the signer/provisioning caller.
++        for (NSString *key in self.entitlements)
++        {
++            if (![key hasPrefix:@"com.apple.developer."] || [key isEqual:ALTEntitlementTeamIdentifier]) { continue; }
++            id required = self.entitlements[key];
++            id allowed = profile.entitlements[key];
++            if ([required isKindOfClass:NSNumber.class] && ![required boolValue]) { continue; }
++            if ([required respondsToSelector:@selector(count)] && [required count] == 0) { continue; }
++            BOOL supported = ALTWatchEntitlementValueIsAllowed(required, allowed);
++            if (!supported)
++            {
++                reason = [NSString stringWithFormat:@"The provisioning profile does not authorize the Watch entitlement %@. Your Apple developer account must support this capability.", key];
++                break;
++            }
++        }
++    }
++    if (reason == nil) { return YES; }
++    if (error)
++    {
++        *error = [NSError errorWithDomain:AltSignErrorDomain code:ALTErrorMissingProvisioningProfile userInfo:@{NSLocalizedFailureReasonErrorKey: reason, ALTAppNameErrorKey: self.name}];
++    }
++    return NO;
++}
++
+ @end
+diff --git a/AltSign/Model/Apple API/ALTProvisioningProfile.h b/AltSign/Model/Apple API/ALTProvisioningProfile.h
+index 696e55b..530c3d8 100644
+--- a/AltSign/Model/Apple API/ALTProvisioningProfile.h	
++++ b/AltSign/Model/Apple API/ALTProvisioningProfile.h	
+@@ -32,6 +32,7 @@ NS_ASSUME_NONNULL_BEGIN
+ @property (copy, nonatomic, readonly) NSDictionary<ALTEntitlement, id> *entitlements;
+ @property (copy, nonatomic, readonly) NSArray<ALTCertificate *> *certificates;
+ @property (copy, nonatomic, readonly) NSArray<NSString *> *deviceIDs;
++@property (copy, nonatomic, readonly) NSArray<NSString *> *platforms;
+ 
+ @property (readonly) BOOL isFreeProvisioningProfile;
+ 
+diff --git a/AltSign/Model/Apple API/ALTProvisioningProfile.m b/AltSign/Model/Apple API/ALTProvisioningProfile.m
+index 8fa9a59..3f99c32 100644
+--- a/AltSign/Model/Apple API/ALTProvisioningProfile.m	
++++ b/AltSign/Model/Apple API/ALTProvisioningProfile.m	
+@@ -110,6 +110,7 @@ - (nullable instancetype)initWithData:(NSData *)data
+         
+         _entitlements = [entitlements copy];
+         _deviceIDs = [deviceIDs copy];
++        _platforms = [dictionary[@"Platform"] copy] ?: @[];
+         
+         _isFreeProvisioningProfile = isFreeProvisioningProfile;
+         
+diff --git a/AltSign/Signing/ALTSigner.mm b/AltSign/Signing/ALTSigner.mm
+index b1a18ed..d558f1e 100644
+--- a/AltSign/Signing/ALTSigner.mm
++++ b/AltSign/Signing/ALTSigner.mm
+@@ -330,8 +330,12 @@ - (NSProgress *)signAppAtURL:(NSURL *)appURL provisioningProfiles:(NSArray<ALTPr
+                 return [NSError errorWithDomain:AltSignErrorDomain code:ALTErrorMissingProvisioningProfile userInfo:nil];
+             }
+             
++            NSError *validationError = nil;
++            if (![app validateWatchProvisioningProfile:profile error:&validationError]) { return validationError; }
++
+             NSURL *profileURL = [app.fileURL URLByAppendingPathComponent:@"embedded.mobileprovision"];
+-            [profile.data writeToURL:profileURL atomically:YES];
++            NSError *writeError = nil;
++            if (![profile.data writeToURL:profileURL options:NSDataWritingAtomic error:&writeError]) { return writeError; }
+             
+             NSString *additionalEntitlements = nil;
+             if (app.hasPrivateEntitlements)
+@@ -420,7 +424,7 @@ - (NSProgress *)signAppAtURL:(NSURL *)appURL provisioningProfiles:(NSArray<ALTPr
+             return;
+         }
+         
+-        for (ALTApplication *appExtension in application.appExtensions)
++        for (ALTApplication *appExtension in application.nestedApplications)
+         {
+             NSError *error = prepareApp(appExtension);
+             if (error != nil)
+@@ -462,7 +466,7 @@ - (NSProgress *)signAppAtURL:(NSURL *)appURL provisioningProfiles:(NSArray<ALTPr
+                 NSURL *resolvedURL = [fileURL URLByResolvingSymlinksInPath];
+                 
+                 NSString *entitlements = entitlementsByFileURL[resolvedURL];
+-                return entitlements.UTF8String;
++                return entitlements != nil ? entitlements.UTF8String : "";
+             }), altProgress);
+             
+             // Dispatch after to allow time to finish signing binary.
+diff --git a/Package.swift b/Package.swift
+index 89205ae..d748637 100644
+--- a/Package.swift
++++ b/Package.swift
+@@ -138,6 +138,7 @@ let package = Package(
+             dependencies: ["AltCrypto", "ldid"],
+             path: "",
+             exclude: [
++                "Tests",
+                 "AltSign/ldid/alt_ldid.cpp",
+                 "AltSign/ldid/alt_ldid.hpp",
+                 "AltSign/Sources",
+diff --git a/Tests/README.md b/Tests/README.md
+new file mode 100644
+index 0000000..7708d3c
+--- /dev/null
++++ b/Tests/README.md
+@@ -0,0 +1,22 @@
++# Watch signing regression tests
++
++On macOS, initialize submodules and run:
++
++```sh
++git submodule update --init --recursive
++python3 Tests/run-watch-signing-tests.py
++```
++
++This compiles the production signing/model code, ldid, libplist and minizip directly. It avoids the unrelated GrandSlam/corecrypto link requirements of the full Swift package. Fixtures, certificates and synthetic CMS profiles are generated in a temporary directory and removed afterward. No Apple credentials, keychain signing identities or devices are used.
++
++Coverage includes the exact `com.calebmech.Race` → `com.calebmech.Race.Z9NVYMZ644` companion mismatch, modern single-target Watch apps, watchOS 2-style nested extensions, watchOS 1-style nested apps, randomized IDs, ordinary iPhone apps/extensions, wrong profile families, missing HealthKit authorization, per-bundle profiles and entitlements, and strict nested signature/resource verification. A valid iOS-family profile without a literal watchOS Platform entry is accepted.
++
++Optionally sign a disposable copy of an existing physical-device build:
++
++```sh
++python3 Tests/run-watch-signing-tests.py --app /path/to/Example.app
++```
++
++The original is read-only. This seeds HealthKit entitlements on the temporary copy, then remaps, provisions and signs it using synthetic test assets. Passing verifies code/resource integrity, not Apple trust, real profile/device coverage, installation, Watch sync or HealthKit runtime behavior.
++
++The ldid submodule is temporarily pinned to the fork commit for https://github.com/rileytestut/ldid/pull/7 so recursive checkout is reproducible before the dependency merges. The integration suite fails against the original ldid backend because it strips the Watch HealthKit entitlement.
+diff --git a/Tests/WatchSigningTests.m b/Tests/WatchSigningTests.m
+new file mode 100644
+index 0000000..8326d6b
+--- /dev/null
++++ b/Tests/WatchSigningTests.m
+@@ -0,0 +1,200 @@
++#import <Foundation/Foundation.h>
++#import "ALTApplication.h"
++#import "ALTProvisioningProfile.h"
++#import "ALTCertificate.h"
++#import "ALTSigner.h"
++#import "ALTTeam.h"
++#import "ALTCapabilities.h"
++
++static NSURL *work;
++static NSInteger assertions;
++static void check(BOOL condition, NSString *message)
++{
++    assertions++;
++    if (!condition) { NSLog(@"FAIL: %@", message); exit(1); }
++}
++
++static int command(NSString *path, NSArray<NSString *> *arguments)
++{
++    NSTask *task = [NSTask new];
++    task.launchPath = path;
++    task.arguments = arguments;
++    task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
++    [task launch];
++    [task waitUntilExit];
++    return task.terminationStatus;
++}
++
++static NSDictionary *info(NSURL *URL)
++{
++    return [NSDictionary dictionaryWithContentsOfURL:[URL URLByAppendingPathComponent:@"Info.plist"]];
++}
++
++static ALTApplication *app(NSString *path, NSString *identifier, NSDictionary *additional)
++{
++    NSURL *URL = [work URLByAppendingPathComponent:path];
++    [[NSFileManager defaultManager] createDirectoryAtURL:URL withIntermediateDirectories:YES attributes:nil error:nil];
++    NSMutableDictionary *dictionary = [@{@"CFBundleIdentifier": identifier, @"CFBundleName": @"Test", @"CFBundleExecutable": @"Executable", @"CFBundlePackageType": @"APPL", @"CFBundleVersion": @"1"} mutableCopy];
++    [dictionary addEntriesFromDictionary:additional];
++    check([dictionary writeToURL:[URL URLByAppendingPathComponent:@"Info.plist"] atomically:YES], @"write fixture plist");
++    [[NSFileManager defaultManager] copyItemAtURL:[work URLByAppendingPathComponent:@"Executable"] toURL:[URL URLByAppendingPathComponent:@"Executable"] error:nil];
++    return [[ALTApplication alloc] initWithFileURL:URL];
++}
++
++static ALTProvisioningProfile *profile(NSString *identifier, NSArray *platforms, NSDictionary *entitlements)
++{
++    NSURL *plist = [work URLByAppendingPathComponent:@"profile.plist"];
++    NSURL *cms = [work URLByAppendingPathComponent:[NSUUID UUID].UUIDString];
++    NSMutableDictionary *values = [@{@"application-identifier": [@"Z9NVYMZ644." stringByAppendingString:identifier], @"com.apple.developer.team-identifier": @"Z9NVYMZ644", @"get-task-allow": @YES} mutableCopy];
++    [values addEntriesFromDictionary:entitlements];
++    NSDictionary *dictionary = @{@"Name": @"Synthetic profile", @"UUID": [NSUUID UUID].UUIDString, @"TeamIdentifier": @[@"Z9NVYMZ644"], @"TeamName": @"Tests", @"CreationDate": [NSDate date], @"ExpirationDate": [NSDate dateWithTimeIntervalSinceNow:86400], @"Entitlements": values, @"ProvisionedDevices": @[@"TEST-WATCH"], @"Platform": platforms};
++    [dictionary writeToURL:plist atomically:YES];
++    check(command(@"/usr/bin/openssl", @[@"smime", @"-sign", @"-binary", @"-nodetach", @"-in", plist.path, @"-signer", [work URLByAppendingPathComponent:@"cert.pem"].path, @"-inkey", [work URLByAppendingPathComponent:@"key.pem"].path, @"-outform", @"DER", @"-out", cms.path]) == 0, @"encode synthetic profile");
++    ALTProvisioningProfile *result = [[ALTProvisioningProfile alloc] initWithURL:cms];
++    check(result != nil, @"production profile parser accepts synthetic CMS");
++    return result;
++}
++
++static void sign(ALTApplication *application, NSArray *profiles)
++{
++    ALTCertificate *certificate = [[ALTCertificate alloc] initWithP12Data:[NSData dataWithContentsOfURL:[work URLByAppendingPathComponent:@"test.p12"]] password:@""];
++    check(certificate != nil, @"load disposable signing identity");
++    ALTTeam *team = [[ALTTeam alloc] initWithName:@"Tests" identifier:@"Z9NVYMZ644" type:ALTTeamTypeIndividual account:(id)[NSNull null]];
++    ALTSigner *signer = [[ALTSigner alloc] initWithTeam:team certificate:certificate];
++    dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
++    __block NSError *failure = nil;
++    [signer signAppAtURL:application.fileURL provisioningProfiles:profiles completionHandler:^(BOOL success, NSError *error) {
++        failure = success ? nil : error;
++        dispatch_semaphore_signal(semaphore);
++    }];
++    check(dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC)) == 0, @"signing finishes");
++    check(failure == nil, [NSString stringWithFormat:@"production signer succeeds: %@", failure]);
++    check(command(@"/usr/bin/codesign", @[@"--verify", @"--deep", @"--strict", application.fileURL.path]) == 0, @"nested signatures and resource seals verify");
++}
++
++int main(int argc, const char *argv[])
++{
++    @autoreleasepool
++    {
++        work = [NSURL fileURLWithPath:@(argv[1]) isDirectory:YES];
++        NSString *phoneID = @"com.calebmech.Race";
++        NSString *watchID = @"com.calebmech.Race.watchkitapp";
++        NSString *newPhoneID = @"com.calebmech.Race.Z9NVYMZ644";
++        NSString *newWatchID = [newPhoneID stringByAppendingString:@".watchkitapp"];
++        ALTApplication *phone = app(@"Modern.app", phoneID, @{});
++        ALTApplication *watch = app(@"Modern.app/Watch/RaceWatch.app", watchID, @{@"WKApplication": @YES, @"WKCompanionAppBundleIdentifier": phoneID, @"DTPlatformName": @"watchos", @"UIDeviceFamily": @[@4], @"NSHealthShareUsageDescription": @"Read workouts"});
++        check(phone.appExtensions.count == 0, @"single-target Watch app is not an iOS extension slot");
++        check(phone.nestedApplications.count == 1, @"discover modern single-target companion");
++        check(watch.isWatchOSApplication, @"identify watchOS");
++        check([info(watch.fileURL)[@"NSHealthShareUsageDescription"] isEqual:@"Read workouts"], @"Watch-only privacy description is accessible to permission review");
++        NSDictionary *mapping = @{phoneID: newPhoneID, watchID: newWatchID};
++        NSError *error = nil;
++        check([phone remapBundleIdentifiers:mapping error:&error], @"remap modern companion");
++        check([info(watch.fileURL)[@"WKCompanionAppBundleIdentifier"] isEqual:newPhoneID], @"exact team-suffixed companion regression");
++        check([info(watch.fileURL)[@"CFBundleIdentifier"] isEqual:newWatchID], @"Watch ID retains resigned parent prefix");
++
++        // Attach an entitlement only to the Watch binary, not the iPhone.
++        NSURL *entitlements = [work URLByAppendingPathComponent:@"health.plist"];
++        [@{@"com.apple.developer.healthkit": @YES, @"com.apple.developer.healthkit.access": @[]} writeToURL:entitlements atomically:YES];
++        check(command(@"/usr/bin/codesign", @[@"-f", @"-s", @"-", @"--entitlements", entitlements.path, watch.fileURL.path]) == 0, @"seed Watch-only HealthKit entitlement");
++        watch = [[ALTApplication alloc] initWithFileURL:watch.fileURL];
++        ALTProvisioningProfile *watchProfile = profile(newWatchID, @[@"iOS"], @{@"com.apple.developer.healthkit": @YES, @"com.apple.developer.healthkit.access": @[]});
++        check([watch validateWatchProvisioningProfile:watchProfile error:&error], @"iOS-family profile authorizes Watch HealthKit without a watchOS Platform entry");
++        check(![watch validateWatchProvisioningProfile:profile(newWatchID, @[@"tvOS"], @{}) error:&error], @"reject profile from wrong app family");
++        check(![watch validateWatchProvisioningProfile:profile(newWatchID, @[@"iOS", @"watchOS"], @{}) error:&error], @"reject silently stripped HealthKit");
++        check([error.localizedFailureReason containsString:@"healthkit"], @"actionable capability error");
++        check([ALTFeatureForEntitlement(ALTEntitlementHealthKit) isEqual:ALTFeatureHealthKit] && !ALTFeatureIsLegacy(ALTFeatureHealthKit), @"enable HealthKit using modern capability API");
++        phone = [[ALTApplication alloc] initWithFileURL:phone.fileURL];
++        sign(phone, @[profile(newPhoneID, @[@"iOS"], @{}), watchProfile]);
++        watch = [[ALTApplication alloc] initWithFileURL:watch.fileURL];
++        check([watch.entitlements[ALTEntitlementHealthKit] boolValue], @"signer preserves Watch HealthKit");
++        check([watch.provisioningProfile.bundleIdentifier isEqual:newWatchID], @"signer embeds Watch-specific profile");
++        check([watch.entitlements[ALTEntitlementApplicationIdentifier] isEqual:[@"Z9NVYMZ644." stringByAppendingString:newWatchID]], @"Watch receives its own application identifier entitlement");
++        check(![phone.entitlements[ALTEntitlementHealthKit] boolValue], @"Watch entitlements do not leak into phone");
++
++        for (NSNumber *firstGeneration in @[@NO, @YES])
++        {
++            NSString *root = firstGeneration.boolValue ? @"Legacy1.app" : @"Legacy2.app";
++            ALTApplication *parent = app(root, @"com.example.Legacy", @{});
++            NSString *extensionPath = [root stringByAppendingString:firstGeneration.boolValue ? @"/PlugIns/Watch.appex" : @"/Watch/Watch.app/PlugIns/Watch.appex"];
++            NSString *watchPath = [root stringByAppendingString:firstGeneration.boolValue ? @"/PlugIns/Watch.appex/Watch.app" : @"/Watch/Watch.app"];
++            app(watchPath, @"com.example.Legacy.watchkitapp", @{@"WKWatchKitApp": @YES, @"WKCompanionAppBundleIdentifier": @"com.example.Legacy"});
++            app(extensionPath, @"com.example.Legacy.watchkitextension", @{@"DTPlatformName": firstGeneration.boolValue ? @"iphoneos" : @"watchos", @"NSExtension": @{@"NSExtensionPointIdentifier": @"com.apple.watchkit", @"NSExtensionAttributes": @{@"WKAppBundleIdentifier": @"com.example.Legacy.watchkitapp", @"Unrelated": @"keep"}}});
++            NSDictionary *IDs = @{@"com.example.Legacy": @"com.random.TEAM", @"com.example.Legacy.watchkitapp": @"com.random.TEAM.watchkitapp", @"com.example.Legacy.watchkitextension": @"com.random.TEAM.watchkitextension"};
++            check(parent.nestedApplications.count == 2, @"discover legacy Watch app and extension exactly once");
++            check([parent remapBundleIdentifiers:IDs error:&error], @"remap legacy and randomized IDs");
++            NSDictionary *attributes = info([work URLByAppendingPathComponent:extensionPath])[@"NSExtension"][@"NSExtensionAttributes"];
++            check([attributes[@"WKAppBundleIdentifier"] isEqual:IDs[@"com.example.Legacy.watchkitapp"]], @"legacy extension references exact Watch ID");
++            check([attributes[@"Unrelated"] isEqual:@"keep"], @"preserve unrelated extension attributes");
++            parent = [[ALTApplication alloc] initWithFileURL:parent.fileURL];
++            NSMutableArray *profiles = [NSMutableArray array];
++            for (ALTApplication *item in [@[parent] arrayByAddingObjectsFromArray:parent.nestedApplications])
++            {
++                [profiles addObject:profile(item.bundleIdentifier, @[@"iOS", @"watchOS"], @{})];
++            }
++            sign(parent, profiles);
++            for (ALTApplication *item in parent.nestedApplications)
++            {
++                check([item.provisioningProfile.bundleIdentifier isEqual:item.bundleIdentifier], @"legacy bundle gets matching embedded profile");
++                check([item.entitlements[ALTEntitlementApplicationIdentifier] isEqual:[@"Z9NVYMZ644." stringByAppendingString:item.bundleIdentifier]], @"legacy executable gets its own entitlements");
++            }
++        }
++
++        ALTApplication *ordinary = app(@"Ordinary.app", @"com.example.Ordinary", @{});
++        app(@"Ordinary.app/PlugIns/Widget.appex", @"com.example.Ordinary.Widget", @{@"NSExtension": @{@"NSExtensionPointIdentifier": @"com.apple.widgetkit-extension"}});
++        check(ordinary.appExtensions.count == 1 && ordinary.nestedApplications.count == 1, @"ordinary extension discovery unchanged");
++        NSDictionary *IDs = @{@"com.example.Ordinary": @"com.example.Ordinary.TEAM", @"com.example.Ordinary.Widget": @"com.example.Ordinary.TEAM.Widget"};
++        check([ordinary remapBundleIdentifiers:IDs error:&error], @"ordinary app and extension remapping");
++        ordinary = [[ALTApplication alloc] initWithFileURL:ordinary.fileURL];
++        check([ordinary validateWatchProvisioningProfile:profile(ordinary.bundleIdentifier, @[@"iOS"], @{}) error:&error], @"ordinary app does not require watchOS profile");
++        sign(ordinary, @[profile(ordinary.bundleIdentifier, @[@"iOS"], @{}), profile(ordinary.nestedApplications.firstObject.bundleIdentifier, @[@"iOS"], @{})]);
++        ALTApplication *broken = app(@"Broken.app", @"com.example.Broken", @{});
++        app(@"Broken.app/Watch/Watch.app", @"com.example.Broken.watch", @{@"WKApplication": @YES, @"WKCompanionAppBundleIdentifier": @"com.example.Wrong"});
++        check(![broken remapBundleIdentifiers:@{@"com.example.Broken": @"new", @"com.example.Broken.watch": @"new.watch"} error:&error], @"reject unmapped companion dependency");
++        check([info(broken.fileURL)[@"CFBundleIdentifier"] isEqual:@"com.example.Broken"], @"invalid mapping does not partly rewrite plists");
++
++        ALTApplication *domains = app(@"Domains.app", @"com.example.Domains", @{@"WKApplication": @YES});
++        [@{@"com.apple.developer.associated-domains": @[@"applinks:example.com"]} writeToURL:entitlements atomically:YES];
++        check(command(@"/usr/bin/codesign", @[@"-f", @"-s", @"-", @"--entitlements", entitlements.path, domains.fileURL.path]) == 0, @"seed associated domains entitlement");
++        check([domains validateWatchProvisioningProfile:profile(domains.bundleIdentifier, @[@"iOS"], @{@"com.apple.developer.associated-domains": @[@"*"]}) error:&error], @"profile wildcard permits associated domains");
++        check(![domains validateWatchProvisioningProfile:profile(domains.bundleIdentifier, @[@"iOS"], @{@"com.apple.developer.associated-domains": @[@"applinks:other.com"]}) error:&error], @"reject unauthorized entitlement array value");
++        [@{@"com.apple.developer.healthkit": @YES, @"com.apple.developer.healthkit.access": @[]} writeToURL:entitlements atomically:YES];
++
++        ALTApplication *plain = app(@"Plain.app", @"com.example.Plain", @{});
++        check(plain.nestedApplications.count == 0 && plain.appExtensions.count == 0, @"plain iPhone app has no extra profiles");
++        sign(plain, @[profile(plain.bundleIdentifier, @[@"iOS"], @{})]);
++
++        if (argc > 2)
++        {
++            NSURL *copy = [work URLByAppendingPathComponent:@"RealFixture.app"];
++            check([[NSFileManager defaultManager] copyItemAtURL:[NSURL fileURLWithPath:@(argv[2])] toURL:copy error:&error], @"copy read-only physical-device fixture");
++            ALTApplication *fixture = [[ALTApplication alloc] initWithFileURL:copy];
++            NSMutableDictionary *IDs = [NSMutableDictionary dictionary];
++            NSString *original = fixture.bundleIdentifier;
++            NSString *resigned = [original stringByAppendingString:@".Z9NVYMZ644"];
++            NSArray *applications = [@[fixture] arrayByAddingObjectsFromArray:fixture.nestedApplications];
++            for (ALTApplication *item in applications)
++            {
++                check([item.bundleIdentifier hasPrefix:original], @"fixture bundle hierarchy");
++                IDs[item.bundleIdentifier] = [resigned stringByAppendingString:[item.bundleIdentifier substringFromIndex:original.length]];
++                check(command(@"/usr/bin/codesign", @[@"-f", @"-s", @"-", @"--entitlements", entitlements.path, item.fileURL.path]) == 0, @"seed HealthKit in disposable fixture copy");
++            }
++            check([fixture remapBundleIdentifiers:IDs error:&error], @"remap real fixture");
++            fixture = [[ALTApplication alloc] initWithFileURL:copy];
++            NSMutableArray *profiles = [NSMutableArray array];
++            for (ALTApplication *item in [@[fixture] arrayByAddingObjectsFromArray:fixture.nestedApplications])
++            {
++                [profiles addObject:profile(item.bundleIdentifier, @[@"iOS", @"watchOS"], @{@"com.apple.developer.healthkit": @YES, @"com.apple.developer.healthkit.access": @[]})];
++            }
++            sign(fixture, profiles);
++            for (ALTApplication *item in fixture.nestedApplications)
++            {
++                if (!item.isWatchOSApplication) { continue; }
++                check([info(item.fileURL)[@"WKCompanionAppBundleIdentifier"] isEqual:resigned], @"real fixture companion ID matches suffixed phone ID");
++                check([item.entitlements[ALTEntitlementHealthKit] boolValue], @"real fixture retains HealthKit");
++            }
++        }
++        NSLog(@"PASS: %ld assertions; modern, both legacy structures, HealthKit, ordinary extension, real nested signatures.", (long)assertions);
++    }
++    return 0;
++}
+diff --git a/Tests/run-watch-signing-tests.py b/Tests/run-watch-signing-tests.py
+new file mode 100755
+index 0000000..678cfa6
+--- /dev/null
++++ b/Tests/run-watch-signing-tests.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python3
++"""Compile the production signing code and exercise it without Apple credentials/devices.
++
++Requires macOS, Xcode command-line tools, Python 3 and initialized submodules.
++All certificates, profiles and app bundles are disposable synthetic fixtures.
++"""
++import argparse
++import concurrent.futures
++from pathlib import Path
++import subprocess
++import tempfile
++
++ROOT = Path(__file__).resolve().parents[1]
++parser = argparse.ArgumentParser(description=__doc__)
++parser.add_argument("--app", type=Path, help="Also sign a disposable copy of an existing iOS app with a Watch companion")
++args = parser.parse_args()
++
++
++def run(args, **kwargs):
++    return subprocess.run([str(a) for a in args], check=True, **kwargs)
++
++
++with tempfile.TemporaryDirectory(prefix="altsign-watch-tests-") as tmp:
++    work = Path(tmp)
++    ssl = ROOT / "Dependencies/OpenSSL/Frameworks/macosx"
++    framework = ROOT / "Dependencies/OpenSSL/Frameworks/OpenSSL.xcframework/macos-arm64_x86_64"
++    # The checked-in OpenSSL framework provides both Intel and Apple Silicon slices.
++    if not (framework / "OpenSSL.framework").exists():
++        framework = next(p.parent for p in (ROOT / "Dependencies/OpenSSL/Frameworks/OpenSSL.xcframework").glob("*/OpenSSL.framework") if "macos" in p.parent.name and "catalyst" not in p.parent.name)
++    includes = [ROOT / "AltSign/include/AltSign", ROOT / "AltSign/ldid", ROOT / "Dependencies/ldid", ROOT / "Dependencies/minizip", ssl / "include", ROOT / "Dependencies/ldid/libplist/include", ROOT / "Dependencies/ldid/libplist/src", ROOT / "Dependencies/ldid/libplist/libcnary/include"]
++    flags = ["-g", "-O0", "-Wno-deprecated-declarations", "-Wno-nullability-completeness", "-Dunix=1"]
++    for path in includes:
++        flags += ["-I", str(path)]
++    flags += ["-F", str(framework)]
++    sources = [ROOT / p for p in [
++        "AltSign/Model/ALTApplication.mm", "AltSign/Model/Apple API/ALTProvisioningProfile.m",
++        "AltSign/Model/Apple API/ALTCertificate.m", "AltSign/Model/Apple API/ALTTeam.m",
++        "AltSign/Signing/ALTSigner.mm", "AltSign/Capabilities/ALTCapabilities.m",
++        "AltSign/Categories/NSError+ALTErrors.m", "AltSign/Categories/NSFileManager+Zip.m",
++        "AltSign/ldid/alt_ldid.cpp", "Dependencies/ldid/lookup2.c",
++        "Dependencies/minizip/ioapi.c", "Dependencies/minizip/unzip.c", "Dependencies/minizip/zip.c",
++        "Tests/WatchSigningTests.m",
++    ]]
++    sources += list((ROOT / "Dependencies/ldid/libplist/src").glob("*.c"))
++    sources += [p for p in (ROOT / "Dependencies/ldid/libplist/libcnary").glob("*.c") if p.name != "cnary.c"]
++
++    def compile_source(item):
++        index, source = item
++        obj = work / f"{index}.o"
++        cxx = source.suffix in (".mm", ".cpp")
++        command = ["xcrun", "clang++" if cxx else "clang", *flags]
++        if cxx:
++            command += ["-std=c++14"]
++        if source.suffix in (".m", ".mm"):
++            command += ["-fobjc-arc", "-fblocks"]
++        run([*command, "-c", source, "-o", obj], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
++        return obj
++
++    try:
++        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
++            objects = list(executor.map(compile_source, enumerate(sources)))
++    except subprocess.CalledProcessError as error:
++        print(error.stderr.decode())
++        raise
++    binary = work / "WatchSigningTests"
++    run(["xcrun", "clang++", *objects, "-o", binary, "-framework", "Foundation", "-framework", "Security", "-F", framework, "-framework", "OpenSSL", "-lz", "-Wl,-rpath," + str(framework)])
++
++    # A new local test identity for each run; never reads the user's keychain.
++    run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", work / "key.pem", "-out", work / "cert.pem", "-days", "1", "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "keyUsage=critical,digitalSignature", "-addext", "extendedKeyUsage=critical,codeSigning", "-subj", "/CN=AltSign Watch Tests/OU=Z9NVYMZ644/O=AltSign Tests/C=US"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
++    run(["openssl", "pkcs12", "-export", "-inkey", work / "key.pem", "-in", work / "cert.pem", "-out", work / "test.p12", "-passout", "pass:"])
++    (work / "main.c").write_text("int main(void) { return 0; }\n")
++    run(["xcrun", "clang", work / "main.c", "-o", work / "Executable"])
++    run([binary, work, *([args.app.resolve()] if args.app else [])])

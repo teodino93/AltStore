@@ -6,6 +6,7 @@
 //  Copyright © 2022 Riley Testut. All rights reserved.
 //
 
+import CoreData
 import Foundation
 @testable import AltStore
 @testable import AltStoreCore
@@ -228,7 +229,7 @@ extension OperationError
             case .appNotFound: return .appNotFound(name: "Delta")
             case .unknownUDID: return .unknownUDID
             case .invalidApp: return .invalidApp
-            case .invalidParameters: return .invalidParameters
+            case .invalidParameters: return .invalidParameters()
             case .maximumAppIDLimitReached: return .maximumAppIDLimitReached(appName: "Delta", requiredAppIDs: 2, availableAppIDs: 1, expirationDate: Date())
             case .noSources: return .noSources
             case .openAppFailed: return .openAppFailed(name: "Delta")
@@ -237,6 +238,15 @@ extension OperationError
             case .connectionFailed: return .connectionFailed
             case .connectionDropped: return .connectionDropped
             case .forbidden: return .forbidden()
+            case .sourceNotAdded:
+                let context = DatabaseManager.shared.persistentContainer.newBackgroundContext()
+                return context.performAndWait {
+                    .sourceNotAdded(Source.makeAltStoreSource(in: context))
+                }
+            case .vpnNotConnected: return .vpnNotConnected()
+            case .missingPairingFile: return .missingPairingFile()
+            case .invalidPairingFile: return .invalidPairingFile()
+            case .wiredConnectionRequired: return .wiredConnectionRequired()
             case .pledgeRequired: return .pledgeRequired(appName: "Delta")
             case .pledgeInactive: return .pledgeInactive(appName: "Delta")
             }

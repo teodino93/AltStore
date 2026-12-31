@@ -5,10 +5,10 @@
       location = "container:AltStore.xcodeproj">
    </FileRef>
    <FileRef
-      location = "group:Dependencies/AltSign">
+      location = "group:build/WatchSupport/AltSign">
    </FileRef>
    <FileRef
-      location = "group:Dependencies/idevice/swift">
+      location = "group:build/WatchSupport/idevice/swift">
    </FileRef>
    <FileRef
       location = "group:Dependencies/Roxas/Roxas.xcodeproj">
